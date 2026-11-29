@@ -2527,21 +2527,22 @@ fn calculate_transitions(
     (transition_matrix, transition_counts)
 }
 
+/// Whether `extract_simulator_config` counts an entry. It must be an answer that affects
+/// scheduling, as in Anki's training: a button from 1 to 4, and not cramming (a filtered deck
+/// with rescheduling off, which Anki logs with ease 0). Its review time must also be usable.
+fn counts_for_simulator_config(entry: &RevlogEntry) -> bool {
+    (1..=4).contains(&entry.button_chosen)
+        && !(entry.review_kind == RevlogReviewKind::Filtered && entry.ease_factor == 0)
+        && entry.taken_millis > 0
+        && entry.taken_millis < 1200000
+}
+
 pub fn extract_simulator_config(
     df: Vec<RevlogEntry>,
     day_cutoff: i64,
     smooth: bool,
 ) -> SimulatorConfig {
-    // Keep only answers that affect scheduling, as Anki does when training: a button from 1 to 4,
-    // and not cramming (a filtered deck with rescheduling off, which Anki logs with ease 0).
-    let df = df
-        .into_iter()
-        .filter(|entry| {
-            (1..=4).contains(&entry.button_chosen)
-                && !(entry.review_kind == RevlogReviewKind::Filtered && entry.ease_factor == 0)
-        })
-        .collect_vec();
-    if df.is_empty() {
+    if !df.iter().any(counts_for_simulator_config) {
         return SimulatorConfig::default();
     }
 
@@ -2551,7 +2552,7 @@ pub fn extract_simulator_config(
     let mut state_rating_durations = HashMap::<(usize, usize), Vec<u32>>::new();
 
     for entry in df.iter() {
-        if entry.taken_millis > 0 && entry.taken_millis < 1200000 {
+        if counts_for_simulator_config(entry) {
             let state = entry.review_kind as usize;
             let rating = entry.button_chosen as usize - 1;
             if state < 3 && rating < 4 {
@@ -2583,7 +2584,7 @@ pub fn extract_simulator_config(
     let df1 = {
         let mut grouped_data = HashMap::new();
         for &row in df.iter() {
-            if row.taken_millis > 0 && row.taken_millis < 1200000 {
+            if counts_for_simulator_config(&row) {
                 let real_days = (row.id / 1000 - day_cutoff) / 86400;
                 let key = (row.cid, real_days);
                 let entry = grouped_data.entry(key).or_insert_with(Vec::new);
@@ -3764,7 +3765,7 @@ mod tests {
         ease_factor: u32,
     ) -> RevlogEntry {
         RevlogEntry {
-            id: 1_700_000_000_000 + minute * 60_000,
+            id: minute * 60_000,
             cid,
             button_chosen,
             ease_factor,
@@ -3816,6 +3817,36 @@ mod tests {
         assert_eq!(
             extract_simulator_config(with_unrated, 0, false),
             extract_simulator_config(answers, 0, false)
+        );
+    }
+
+    #[test]
+    fn test_extract_simulator_config_ignores_unusable_review_times() {
+        use RevlogReviewKind::Review;
+        let answers = vec![revlog_entry(1, 0, Review, 3, 2300)];
+        let mut with_unusable = answers.clone();
+        for (minute, taken_millis) in [(10, 0), (20, 1_200_000)] {
+            with_unusable.push(RevlogEntry {
+                taken_millis,
+                ..revlog_entry(1, minute, Review, 3, 2300)
+            });
+        }
+        assert_eq!(
+            extract_simulator_config(with_unusable, 0, false),
+            extract_simulator_config(answers, 0, false)
+        );
+    }
+
+    #[test]
+    fn test_extract_simulator_config_with_nothing_to_count() {
+        use RevlogReviewKind::{Filtered, Learning};
+        let revlogs = vec![
+            revlog_entry(1, 0, Filtered, 3, 0),
+            revlog_entry(1, 10, Learning, 0, 0),
+        ];
+        assert_eq!(
+            extract_simulator_config(revlogs, 0, false),
+            SimulatorConfig::default()
         );
     }
 
