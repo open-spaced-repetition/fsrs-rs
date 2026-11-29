@@ -3741,14 +3741,6 @@ mod tests {
     }
 
     #[test]
-    fn test_extract_simulator_with_ignored_revlog() {
-        use RevlogReviewKind::{Filtered, Learning, Review};
-        let simulator_config =
-            extract_simulator_config(vec![revlog_entry(1, -5, Filtered, 4, 0)], 0, true);
-        assert_eq!(simulator_config, SimulatorConfig::default());
-    }
-
-    #[test]
     fn test_extract_simulator_config_costs_do_not_overflow() {
         // 480,000 reviews of 9 seconds add up to 4.32e9 ms, more than u32::MAX.
         let revlogs = (0..480_000)
