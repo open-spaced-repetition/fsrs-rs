@@ -2542,10 +2542,6 @@ pub fn extract_simulator_config(
     day_cutoff: i64,
     smooth: bool,
 ) -> SimulatorConfig {
-    if !df.iter().any(counts_for_simulator_config) {
-        return SimulatorConfig::default();
-    }
-
     // Calculate state rating costs
     let mut state_rating_costs = [[0.0; 4]; 3];
     let mut state_rating_counts = [[0; 4]; 3];
@@ -2563,6 +2559,10 @@ pub fn extract_simulator_config(
                 state_rating_counts[state][rating] += 1;
             }
         }
+    }
+
+    if state_rating_counts.iter().flatten().sum::<i32>() == 0 {
+        return SimulatorConfig::default();
     }
 
     // Calculate mean costs
@@ -3737,6 +3737,14 @@ mod tests {
     #[test]
     fn test_extract_simulator_config_without_revlog() {
         let simulator_config = extract_simulator_config(vec![], 0, true);
+        assert_eq!(simulator_config, SimulatorConfig::default());
+    }
+
+    #[test]
+    fn test_extract_simulator_with_ignored_revlog() {
+        use RevlogReviewKind::{Filtered, Learning, Review};
+        let simulator_config =
+            extract_simulator_config(vec![revlog_entry(1, -5, Filtered, 4, 0)], 0, true);
         assert_eq!(simulator_config, SimulatorConfig::default());
     }
 
