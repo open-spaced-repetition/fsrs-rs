@@ -2527,14 +2527,14 @@ fn calculate_transitions(
     (transition_matrix, transition_counts)
 }
 
-/// Whether `extract_simulator_config` counts an entry. It must be an answer that affects
+/// Whether `extract_simulator_config` counts a review. It must be an answer that affects
 /// scheduling, as in Anki's training: a button from 1 to 4, and not cramming (a filtered deck
 /// with rescheduling off, which Anki logs with ease 0). Its review time must also be usable.
-fn counts_for_simulator_config(entry: &RevlogEntry) -> bool {
-    (1..=4).contains(&entry.button_chosen)
-        && !(entry.review_kind == RevlogReviewKind::Filtered && entry.ease_factor == 0)
-        && entry.taken_millis > 0
-        && entry.taken_millis < 1200000
+fn is_normal_review(revlog: &RevlogEntry) -> bool {
+    (1..=4).contains(&revlog.button_chosen)
+        && !(revlog.review_kind == RevlogReviewKind::Filtered && revlog.ease_factor == 0)
+        && revlog.taken_millis > 0
+        && revlog.taken_millis < 1200000
 }
 
 pub fn extract_simulator_config(
@@ -2548,7 +2548,7 @@ pub fn extract_simulator_config(
     let mut state_rating_durations = HashMap::<(usize, usize), Vec<u32>>::new();
 
     for entry in df.iter() {
-        if counts_for_simulator_config(entry) {
+        if is_normal_review(entry) {
             let state = entry.review_kind as usize;
             let rating = entry.button_chosen as usize - 1;
             if state < 3 && rating < 4 {
@@ -2584,7 +2584,7 @@ pub fn extract_simulator_config(
     let df1 = {
         let mut grouped_data = HashMap::new();
         for &row in df.iter() {
-            if counts_for_simulator_config(&row) {
+            if is_normal_review(&row) {
                 let real_days = (row.id / 1000 - day_cutoff) / 86400;
                 let key = (row.cid, real_days);
                 let entry = grouped_data.entry(key).or_insert_with(Vec::new);
