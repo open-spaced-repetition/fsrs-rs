@@ -2527,22 +2527,28 @@ fn calculate_transitions(
     (transition_matrix, transition_counts)
 }
 
+/// Whether `extract_simulator_config` counts a review. It must be an answer that affects
+/// scheduling, as in Anki's training: a button from 1 to 4, and not cramming (a filtered deck
+/// with rescheduling off, which Anki logs with ease 0). Its review time must also be usable.
+fn is_normal_review(revlog: &RevlogEntry) -> bool {
+    (1..=4).contains(&revlog.button_chosen)
+        && !(revlog.review_kind == RevlogReviewKind::Filtered && revlog.ease_factor == 0)
+        && revlog.taken_millis > 0
+        && revlog.taken_millis < 1200000
+}
+
 pub fn extract_simulator_config(
     df: Vec<RevlogEntry>,
     day_cutoff: i64,
     smooth: bool,
 ) -> SimulatorConfig {
-    if df.is_empty() {
-        return SimulatorConfig::default();
-    }
-
     // Calculate state rating costs
     let mut state_rating_costs = [[0.0; 4]; 3];
     let mut state_rating_counts = [[0; 4]; 3];
     let mut state_rating_durations = HashMap::<(usize, usize), Vec<u32>>::new();
 
     for entry in df.iter() {
-        if entry.taken_millis > 0 && entry.taken_millis < 1200000 {
+        if is_normal_review(entry) {
             let state = entry.review_kind as usize;
             let rating = entry.button_chosen as usize - 1;
             if state < 3 && rating < 4 {
@@ -2553,6 +2559,10 @@ pub fn extract_simulator_config(
                 state_rating_counts[state][rating] += 1;
             }
         }
+    }
+
+    if state_rating_counts.iter().flatten().sum::<i32>() == 0 {
+        return SimulatorConfig::default();
     }
 
     // Calculate mean costs
@@ -2574,7 +2584,7 @@ pub fn extract_simulator_config(
     let df1 = {
         let mut grouped_data = HashMap::new();
         for &row in df.iter() {
-            if row.taken_millis > 0 && row.taken_millis < 1200000 {
+            if is_normal_review(&row) {
                 let real_days = (row.id / 1000 - day_cutoff) / 86400;
                 let key = (row.cid, real_days);
                 let entry = grouped_data.entry(key).or_insert_with(Vec::new);
@@ -3745,6 +3755,99 @@ mod tests {
             .collect();
         let simulator_config = extract_simulator_config(revlogs, 0, false);
         assert_eq!(simulator_config.state_rating_costs[1][2], 9.0);
+    }
+
+    fn revlog_entry(
+        cid: i64,
+        minute: i64,
+        review_kind: RevlogReviewKind,
+        button_chosen: u8,
+        ease_factor: u32,
+    ) -> RevlogEntry {
+        RevlogEntry {
+            id: minute * 60_000,
+            cid,
+            button_chosen,
+            ease_factor,
+            taken_millis: 5_000,
+            review_kind,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn test_extract_simulator_config_ignores_cramming() {
+        use RevlogReviewKind::{Filtered, Learning, Review};
+        let answers = vec![
+            revlog_entry(1, 0, Learning, 3, 0),
+            revlog_entry(1, 10, Learning, 3, 2500),
+            revlog_entry(2, 0, Learning, 1, 0),
+            revlog_entry(2, 1, Learning, 3, 0),
+            revlog_entry(2, 11, Learning, 3, 2500),
+            revlog_entry(3, 0, Review, 1, 2300),
+            revlog_entry(3, 10, Review, 3, 2300),
+        ];
+        // Cramming: a filtered deck with rescheduling off, logged by Anki with ease 0.
+        // Card 1 is previewed before it is learnt, card 2 after.
+        let mut with_cramming = answers.clone();
+        with_cramming.push(revlog_entry(1, -5, Filtered, 4, 0));
+        with_cramming.push(revlog_entry(2, 20, Filtered, 1, 0));
+        with_cramming.push(revlog_entry(2, 21, Filtered, 2, 0));
+        with_cramming.sort_by_key(|entry| (entry.cid, entry.id));
+        for smooth in [false, true] {
+            assert_eq!(
+                extract_simulator_config(with_cramming.clone(), 0, smooth),
+                extract_simulator_config(answers.clone(), 0, smooth)
+            );
+        }
+    }
+
+    #[test]
+    fn test_extract_simulator_config_ignores_unrated_entries() {
+        use RevlogReviewKind::{Learning, Review};
+        let answers = vec![
+            revlog_entry(1, 0, Learning, 3, 0),
+            revlog_entry(1, 10, Learning, 3, 2500),
+            revlog_entry(2, 0, Review, 1, 2300),
+            revlog_entry(2, 10, Review, 3, 2300),
+        ];
+        // An entry with no answer button (0) but a review time, after card 1's learning steps.
+        let mut with_unrated = answers.clone();
+        with_unrated.push(revlog_entry(1, 20, Learning, 0, 0));
+        assert_eq!(
+            extract_simulator_config(with_unrated, 0, false),
+            extract_simulator_config(answers, 0, false)
+        );
+    }
+
+    #[test]
+    fn test_extract_simulator_config_ignores_unusable_review_times() {
+        use RevlogReviewKind::Review;
+        let answers = vec![revlog_entry(1, 0, Review, 3, 2300)];
+        let mut with_unusable = answers.clone();
+        for (minute, taken_millis) in [(10, 0), (20, 1_200_000)] {
+            with_unusable.push(RevlogEntry {
+                taken_millis,
+                ..revlog_entry(1, minute, Review, 3, 2300)
+            });
+        }
+        assert_eq!(
+            extract_simulator_config(with_unusable, 0, false),
+            extract_simulator_config(answers, 0, false)
+        );
+    }
+
+    #[test]
+    fn test_extract_simulator_config_with_nothing_to_count() {
+        use RevlogReviewKind::{Filtered, Learning};
+        let revlogs = vec![
+            revlog_entry(1, 0, Filtered, 3, 0),
+            revlog_entry(1, 10, Learning, 0, 0),
+        ];
+        assert_eq!(
+            extract_simulator_config(revlogs, 0, false),
+            SimulatorConfig::default()
+        );
     }
 
     #[test]
