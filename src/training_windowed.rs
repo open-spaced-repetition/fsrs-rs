@@ -13,9 +13,9 @@
 //! - The gradient kernel is `analytic_v7::wide_window`.
 
 use super::{
-    CosineAnnealingLR, HostAdam, InternalTrainingConfig, ModelVersion, ProgressCollector, Result,
-    l2_penalty_fn, l2_penalty_weight, render_progress, schedule_penalty_fn, training_v7,
-    zero_frozen_host_grad,
+    CosineAnnealingLR, DecoupledAnchor, FSRS7_MAX_STEPS, FSRS7_WEIGHT_DECAY, HostAdam,
+    InternalTrainingConfig, ModelVersion, ProgressCollector, Result, l2_penalty_fn,
+    l2_penalty_weight, render_progress, schedule_penalty_fn, training_v7, zero_frozen_host_grad,
 };
 use crate::FSRSError;
 use crate::analytic_v7::wide_window::{self, Caches, WConsts};
@@ -401,22 +401,29 @@ pub(super) fn train_fsrs7_windowed<I: FreeableItems>(
     let total_size = train_set.count();
     let plan = Plan::new(&train_set, config.batch_size);
     let batch_count = plan.bounds.len();
+    // The stopping rule: a fixed number of optimizer steps per user (see FSRS7_MAX_STEPS), not a
+    // fixed number of passes, with `num_epochs` as a cap for collections smaller than the budget.
+    // It is also the cosine horizon, so every user anneals over the same number of steps.
+    let iterations = FSRS7_MAX_STEPS.min(batch_count * config.num_epochs);
+    let epochs = iterations.div_ceil(batch_count.max(1)).max(1);
     let max_bsz = (0..batch_count).map(|b| plan.bsz(b)).max().unwrap_or(0);
     let host: Vec<OnceLock<Batch>> = (0..batch_count).map(|_| OnceLock::new()).collect();
     let mut parameters = initial_parameters.to_vec();
     let initial = parameters.clone();
+    let anchor = DecoupledAnchor::new(&parameters, FSRS7_WEIGHT_DECAY, &training_v7::PARAMS_STDDEV);
     let mut adam = HostAdam::new(parameters.len());
-    // Like srs-benchmark's CosineAnnealingLR(T_max = batches * epochs).
-    let mut scheduler = CosineAnnealingLR::init(
-        (batch_count * config.num_epochs) as f64,
-        config.learning_rate,
-    );
+    // Like srs-benchmark's CosineAnnealingLR, over the steps this user will actually take.
+    let mut scheduler = CosineAnnealingLR::init(iterations as f64, config.learning_rate);
     let mut rng = StdRng::seed_from_u64(config.seed);
     let mut order = (0..batch_count).collect::<Vec<_>>();
     // The first epoch's batch order (the same shuffle the loop makes, from a second RNG with the
     // same seed): the helper lays the batches out in this order.
     let mut first_order = order.clone();
     first_order.shuffle(&mut StdRng::seed_from_u64(config.seed));
+    // Only the first `iterations` batches of the first epoch's order are ever reached, so a
+    // collection with more batches than steps must not lay out the tail for nothing (the largest
+    // 1000-user collections reach 10x more batches than steps).
+    first_order.truncate(iterations.min(first_order.len()));
     let l2_weight = l2_penalty_weight(version) * config.gamma;
     let planned: Planned<I> = Mutex::new(Some((plan, train_set)));
     let shared = GradShared {
@@ -433,6 +440,7 @@ pub(super) fn train_fsrs7_windowed<I: FreeableItems>(
     let mut progress = progress;
     let mut caches = Caches::default();
     let mut seq = 0u32;
+    let mut steps = 0usize;
     let mut interrupted = false;
     // WASI p1 stays synchronous; with one CPU a helper would only add overhead.
     let solo = cfg_select! {
@@ -458,7 +466,7 @@ pub(super) fn train_fsrs7_windowed<I: FreeableItems>(
                 let _ = host[b].set(plan.layout(items, b));
             }
         }
-        'epochs: for epoch in 1..=config.num_epochs {
+        'epochs: for epoch in 1..=epochs {
             order.shuffle(&mut rng);
             let mut processed = 0;
             for &bi in &order {
@@ -515,23 +523,28 @@ pub(super) fn train_fsrs7_windowed<I: FreeableItems>(
                             as f32;
                 }
                 zero_frozen_host_grad(&mut grad, &config.model);
-                adam.step(&mut parameters, &grad, scheduler.step());
+                adam.step_nadam(&mut parameters, &grad, scheduler.step(), Some(&anchor));
                 clip_parameters_in_place(
                     &mut parameters,
                     config.model.num_relearning_steps,
                     !config.model.freeze_short_term_stability,
                 );
                 processed += hb.predictions;
+                steps += 1;
                 if !render_progress(
                     &mut progress,
                     #[cfg(all(target_os = "wasi", target_env = "p1"))]
                     observer,
                     epoch,
-                    config.num_epochs,
+                    epochs,
                     processed.min(total_size),
                     total_size,
                 ) {
                     interrupted = true;
+                    break 'epochs;
+                }
+                // The step budget: the same number of updates for every user.
+                if steps >= iterations {
                     break 'epochs;
                 }
             }
