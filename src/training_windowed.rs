@@ -54,6 +54,9 @@ struct PlanCard {
 
 struct Plan {
     cards: Vec<PlanCard>,
+    /// Each item's recency weight, in item order: the layout reads it sequentially instead of
+    /// following `items.weight` into the (large, randomly ordered) item array.
+    weights: Vec<f32>,
     /// Each item's step (review count - 1) | the index of its card's previous item << 32
     /// (u32::MAX = none): each card's predictions form a chain from `PlanCard::last` back.
     link: Vec<u64>,
@@ -98,6 +101,7 @@ impl Plan {
         };
         let mut cards: Vec<PlanCard> = Vec::with_capacity(n_cards);
         let mut link: Vec<u64> = Vec::with_capacity(items.count());
+        let mut item_weights: Vec<f32> = Vec::with_capacity(items.count());
         let (mut min_id, mut max_id) = (i64::MAX, i64::MIN);
         let mut max_len = 0;
         for idx in 0..items.count() {
@@ -141,6 +145,7 @@ impl Plan {
             }
             card.n_preds += 1;
             link.push((card.last as u64) << 32 | (len - 1) as u64);
+            item_weights.push(items.weight(idx));
             card.last = idx as u32;
         }
         // Order the cards by (full length, card id), a total order (a card's id is unique): a
@@ -186,6 +191,7 @@ impl Plan {
         Self {
             cards,
             link,
+            weights: item_weights,
             order,
             bounds,
         }
@@ -209,7 +215,9 @@ impl Plan {
             .unwrap_or(0);
         let mut t_hist = vec![0.0f32; seq * bsz];
         let mut r_hist = vec![0.0f32; seq * bsz];
-        let mut weights = vec![-0.0f32; seq * bsz]; // signed_weight(0.0, 0.0)
+        // A padded lane keeps +0.0, which the kernel reads as |weight| = 0, so the allocation
+        // needs no fill pass and "bits == 0" marks a row that is not a scored prediction.
+        let mut weights = vec![0.0f32; seq * bsz];
         let mut predictions = 0;
         // One independent load from each card's review buffer first (the cache misses overlap).
         let touch = batch.iter().fold(0u32, |a, &ci| {
@@ -230,9 +238,9 @@ impl Plan {
                 let e = self.link[idx as usize];
                 let t = e as u32 as usize;
                 let slot = &mut weights[t * bsz + c];
-                if slot.to_bits() == (-0.0f32).to_bits() {
+                if slot.to_bits() == 0 {
                     let label = if reviews[t].rating == 1 { 0.0 } else { 1.0 };
-                    *slot = wide_window::signed_weight(items.weight(idx as usize), label);
+                    *slot = wide_window::signed_weight(self.weights[idx as usize], label);
                 }
                 idx = (e >> 32) as u32;
             }
@@ -439,6 +447,11 @@ pub(super) fn train_fsrs7_windowed<I: FreeableItems>(
     };
     let mut progress = progress;
     let mut caches = Caches::default();
+    // FSRS-7's coupled L2 weight is 0 (the decoupled anchor replaces it), so its penalty and its
+    // per-step gradient buffer are only built when a version actually uses them.
+    let l2_penalty = l2_penalty_fn(version);
+    let schedule_penalty = schedule_penalty_fn(version);
+    let mut grad = [0.0f32; PARAM_LEN];
     let mut seq = 0u32;
     let mut steps = 0usize;
     let mut interrupted = false;
@@ -488,19 +501,20 @@ pub(super) fn train_fsrs7_windowed<I: FreeableItems>(
                 let wc = wide_window::wconsts(&parameters);
                 shared.work(seq, &parameters, &wc, &mut caches);
                 // The penalty terms, while the helper finishes its last group.
-                let (_, l2_grad) = l2_penalty_fn(version)(
-                    &parameters,
-                    &initial,
-                    hb.predictions,
-                    total_size,
-                    l2_weight,
-                    &training_v7::PARAMS_STDDEV,
-                );
-                let (_, schedule_grad) = schedule_penalty_fn(version)(
-                    &parameters,
-                    hb.predictions,
-                    config.enable_sched_penalties,
-                );
+                let l2_grad = if l2_weight == 0.0 {
+                    None
+                } else {
+                    Some(l2_penalty(
+                        &parameters,
+                        &initial,
+                        hb.predictions,
+                        total_size,
+                        l2_weight,
+                        &training_v7::PARAMS_STDDEV,
+                    ))
+                };
+                let (_, schedule_grad) =
+                    schedule_penalty(&parameters, hb.predictions, config.enable_sched_penalties);
                 // The groups in group order, each as soon as it is ready.
                 let mut total = [0.0f64; PARAM_LEN];
                 for (group, ready) in shared.out.iter().zip(&shared.ready).take(hb.bsz / 8) {
@@ -516,9 +530,15 @@ pub(super) fn train_fsrs7_windowed<I: FreeableItems>(
                         t[1] += f32::from_bits((v >> 32) as u32) as f64;
                     }
                 }
-                let mut grad: Vec<f32> = total.iter().map(|&v| v as f32).collect();
+                for (value, &sum) in grad.iter_mut().zip(total.iter()) {
+                    *value = sum as f32;
+                }
                 for (index, value) in grad.iter_mut().enumerate() {
-                    *value += l2_grad.get(index).copied().unwrap_or(0.0)
+                    let l2 = l2_grad
+                        .as_ref()
+                        .and_then(|(_, grad)| grad.get(index).copied())
+                        .unwrap_or(0.0);
+                    *value += l2
                         + (schedule_grad.get(index).copied().unwrap_or(0.0) / total_size as f64)
                             as f32;
                 }
