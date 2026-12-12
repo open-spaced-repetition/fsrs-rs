@@ -58,9 +58,15 @@ const FSRS7_NUM_EPOCHS: usize = 9;
 /// Optimizer steps per user: the stopping rule, and the horizon of the cosine schedule.
 /// `FSRS7_NUM_EPOCHS` bounds it for collections with fewer batches than steps.
 const FSRS7_MAX_STEPS: usize = 400;
+/// Predictions per batch. Halving the batch doubles the number of updates per step budget, which the
+/// optimizer's own sweep liked best at this step count (a median collection is ~1.5x faster than at
+/// 512 for +2e-4 mean log loss; a collection of long cards, where the 8-card groups are mostly
+/// padding, is about the same speed).
+const FSRS7_BATCH_SIZE: usize = 192;
 const FSRS7_WEIGHT_DECAY: f64 = 8e-4;
 const FSRS6_LEARNING_RATE: f64 = 4e-2;
 const FSRS6_NUM_EPOCHS: usize = 5;
+const FSRS6_BATCH_SIZE: usize = 512;
 
 type SchedulePenaltyFn = fn(&[f32], usize, bool) -> (f64, [f64; PENALTY_GRAD_LEN]);
 type L2PenaltyFn = fn(&[f32], &[f32], usize, usize, f64, &[f32]) -> (f64, Vec<f32>);
@@ -209,6 +215,7 @@ impl ProgressState {
 pub struct TrainingConfig {
     /// 0 means the model version's default.
     pub num_epochs: usize,
+    /// 0 means the model version's default.
     pub batch_size: usize,
     pub seed: u64,
     /// 0.0 means the model version's default.
@@ -221,7 +228,7 @@ impl Default for TrainingConfig {
     fn default() -> Self {
         Self {
             num_epochs: 0,
-            batch_size: 512,
+            batch_size: 0,
             seed: 2023,
             learning_rate: 0.0,
             max_seq_len: 256,
@@ -231,7 +238,7 @@ impl Default for TrainingConfig {
 }
 
 fn validate_training_config(config: &TrainingConfig) -> Result<()> {
-    if config.batch_size == 0 || !config.learning_rate.is_finite() || !config.gamma.is_finite() {
+    if !config.learning_rate.is_finite() || !config.gamma.is_finite() {
         return Err(FSRSError::InvalidInput);
     }
     Ok(())
@@ -247,18 +254,27 @@ fn apply_training_config(
     if model_version == ComputeParametersVersion::Fsrs7 {
         config.num_epochs = FSRS7_NUM_EPOCHS;
         config.learning_rate = FSRS7_LEARNING_RATE;
+        config.batch_size = FSRS7_BATCH_SIZE;
     }
     if let Some(custom) = custom {
-        let (default_epochs, default_learning_rate) = match model_version {
-            ComputeParametersVersion::Fsrs6 => (FSRS6_NUM_EPOCHS, FSRS6_LEARNING_RATE),
-            ComputeParametersVersion::Fsrs7 => (FSRS7_NUM_EPOCHS, FSRS7_LEARNING_RATE),
+        let (default_epochs, default_learning_rate, default_batch_size) = match model_version {
+            ComputeParametersVersion::Fsrs6 => {
+                (FSRS6_NUM_EPOCHS, FSRS6_LEARNING_RATE, FSRS6_BATCH_SIZE)
+            }
+            ComputeParametersVersion::Fsrs7 => {
+                (FSRS7_NUM_EPOCHS, FSRS7_LEARNING_RATE, FSRS7_BATCH_SIZE)
+            }
         };
         config.num_epochs = if custom.num_epochs == 0 {
             default_epochs
         } else {
             custom.num_epochs
         };
-        config.batch_size = custom.batch_size;
+        config.batch_size = if custom.batch_size == 0 {
+            default_batch_size
+        } else {
+            custom.batch_size
+        };
         config.seed = custom.seed;
         config.learning_rate = if custom.learning_rate == 0.0 {
             default_learning_rate
@@ -2217,15 +2233,35 @@ mod tests {
 
     #[test]
     fn default_training_config_uses_the_model_version_defaults() {
-        for (version, epochs, learning_rate) in [
-            (ComputeParametersVersion::Fsrs7, 9, 0.024),
-            (ComputeParametersVersion::Fsrs6, 5, 4e-2),
+        for (version, epochs, learning_rate, batch_size) in [
+            (ComputeParametersVersion::Fsrs7, 9, 0.024, 192),
+            (ComputeParametersVersion::Fsrs6, 5, 4e-2, 512),
         ] {
             let mut config = InternalTrainingConfig::new(ModelConfig::default());
             apply_training_config(&mut config, Some(TrainingConfig::default()), version);
-            assert_eq!(config.num_epochs, epochs);
-            assert_eq!(config.learning_rate, learning_rate);
+            assert_eq!(
+                (config.num_epochs, config.learning_rate, config.batch_size),
+                (epochs, learning_rate, batch_size)
+            );
         }
+    }
+
+    #[test]
+    fn no_training_config_applies_only_the_fsrs7_schedule() {
+        // FSRS-6 keeps whatever InternalTrainingConfig::new set; FSRS-7 overwrites all three.
+        let mut config = InternalTrainingConfig::new(ModelConfig::default());
+        apply_training_config(&mut config, None, ComputeParametersVersion::Fsrs6);
+        assert_eq!(
+            (config.num_epochs, config.learning_rate, config.batch_size),
+            (9, 0.0118, 512)
+        );
+
+        let mut config = InternalTrainingConfig::new(ModelConfig::default());
+        apply_training_config(&mut config, None, ComputeParametersVersion::Fsrs7);
+        assert_eq!(
+            (config.num_epochs, config.learning_rate, config.batch_size),
+            (9, 0.024, 192)
+        );
     }
 
     #[test]
@@ -2233,11 +2269,15 @@ mod tests {
         let mut config = InternalTrainingConfig::new(ModelConfig::default());
         let custom = TrainingConfig {
             num_epochs: 8,
+            batch_size: 256,
             learning_rate: 0.02,
             ..Default::default()
         };
         apply_training_config(&mut config, Some(custom), ComputeParametersVersion::Fsrs7);
-        assert_eq!((config.num_epochs, config.learning_rate), (8, 0.02));
+        assert_eq!(
+            (config.num_epochs, config.batch_size, config.learning_rate),
+            (8, 256, 0.02)
+        );
     }
 
     #[test]
