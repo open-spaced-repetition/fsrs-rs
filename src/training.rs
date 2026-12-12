@@ -334,12 +334,6 @@ fn calculate_average_recall_from_items<'a>(items: impl Iterator<Item = &'a FSRSI
     total_recall as f32 / total_reviews as f32
 }
 
-#[derive(Clone, Debug)]
-struct TrainingFSRSItem {
-    item: FSRSItem,
-    card_id: Option<i64>,
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ComputeParametersVersion {
     Fsrs6,
@@ -503,7 +497,7 @@ fn normalize_for_model_version(
 fn attach_card_ids(
     train_set: Vec<FSRSItem>,
     card_ids: Option<Vec<i64>>,
-) -> Result<Vec<TrainingFSRSItem>> {
+) -> Result<Vec<WeightedFSRSItem>> {
     if let Some(card_ids) = card_ids {
         if card_ids.len() != train_set.len() {
             return Err(FSRSError::InvalidInput);
@@ -511,7 +505,8 @@ fn attach_card_ids(
         Ok(train_set
             .into_iter()
             .zip(card_ids)
-            .map(|(item, card_id)| TrainingFSRSItem {
+            .map(|(item, card_id)| WeightedFSRSItem {
+                weight: 0.0,
                 item,
                 card_id: Some(card_id),
             })
@@ -519,7 +514,8 @@ fn attach_card_ids(
     } else {
         Ok(train_set
             .into_iter()
-            .map(|item| TrainingFSRSItem {
+            .map(|item| WeightedFSRSItem {
+                weight: 0.0,
                 item,
                 card_id: None,
             })
@@ -676,31 +672,26 @@ fn fsrs7_recency_weight(index: usize, count: usize) -> f32 {
     (0.0667 + 0.9333 * pow_11_25(x)) as f32
 }
 
+/// The recency weight of every item, filled in place: the weight is a function of the item's
+/// index and the item count, so the training set only has to be built once.
 fn recency_weighted_training_items(
-    items: Vec<TrainingFSRSItem>,
+    mut items: Vec<WeightedFSRSItem>,
     model_version: ComputeParametersVersion,
 ) -> Vec<WeightedFSRSItem> {
     let n = items.len();
     let fsrs6_length = (n as f32 - 1.0).max(1.0);
+    for (idx, item) in items.iter_mut().enumerate() {
+        item.weight = match model_version {
+            ComputeParametersVersion::Fsrs7 => fsrs7_recency_weight(idx, n),
+            ComputeParametersVersion::Fsrs6 => 0.25 + 0.75 * (idx as f32 / fsrs6_length).powi(3),
+        };
+    }
     items
-        .into_iter()
-        .enumerate()
-        .map(|(idx, item)| WeightedFSRSItem {
-            weight: match model_version {
-                ComputeParametersVersion::Fsrs7 => fsrs7_recency_weight(idx, n),
-                ComputeParametersVersion::Fsrs6 => {
-                    0.25 + 0.75 * (idx as f32 / fsrs6_length).powi(3)
-                }
-            },
-            item: item.item,
-            card_id: item.card_id,
-        })
-        .collect()
 }
 
 fn normalized_classification_costs(
     costs: RecallClassificationCosts,
-    items: &[TrainingFSRSItem],
+    items: &[WeightedFSRSItem],
 ) -> RecallClassificationCosts {
     let cost_sum = items
         .iter()
@@ -2206,7 +2197,8 @@ mod tests {
     fn fsrs7_recency_weights_match_srs_benchmark() {
         // srs-benchmark FSRS-7: 0.0667 + 0.9333 * (i / n)^11.25, 0-based i, denominator n.
         let items = (0..4)
-            .map(|_| TrainingFSRSItem {
+            .map(|_| WeightedFSRSItem {
+                weight: 0.0,
                 item: FSRSItem { reviews: vec![] },
                 card_id: None,
             })
