@@ -15,7 +15,15 @@ if command -v wget >/dev/null 2>&1; then
 else
   curl -fsSL "${archive_url}" -o "${archive_path}"
 fi
-unzip -o "${archive_path}"
+if command -v unzip >/dev/null 2>&1; then
+  unzip -o "${archive_path}"
+elif command -v 7z >/dev/null 2>&1; then
+  7z x -y "${archive_path}"
+elif command -v python3 >/dev/null 2>&1; then
+  python3 -m zipfile -e "${archive_path}" .
+else
+  python -m zipfile -e "${archive_path}" .
+fi
 
 RUSTDOCFLAGS="-D warnings" cargo doc --release "$@"
 
