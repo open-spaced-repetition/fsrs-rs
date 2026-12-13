@@ -3,7 +3,9 @@ use crate::simulation::{S_MAX, S_MIN};
 pub(crate) const PARAM_LEN: usize = 34;
 pub(crate) const PENALTY_W_1: f64 = 0.5;
 pub(crate) const PENALTY_W_2: f64 = 0.0015;
-pub(crate) const PENALTY_W_L2: f64 = 0.3333;
+/// The coupled L2 term is off: FSRS-7 uses the decoupled anchor (`FSRS7_WEIGHT_DECAY`) instead,
+/// which pulls toward the initial parameters without being divided by Adam's `sqrt(v)`.
+pub(crate) const PENALTY_W_L2: f64 = 0.0;
 pub(crate) const PENALTY_N_REVIEWS: usize = 10;
 pub(crate) const PENALTY_TARGET_DR: f32 = 0.90;
 pub(crate) const PENALTY_TARGET_DRS: [f32; 1] = [0.99];
