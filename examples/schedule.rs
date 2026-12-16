@@ -1,17 +1,17 @@
-use chrono::{DateTime, Duration, Utc};
 use fsrs::{FSRS, MemoryState};
+use jiff::{ToSpan, ZonedDateTime};
 
 struct Card {
-    due: DateTime<Utc>,
+    due: ZonedDateTime,
     memory_state: Option<MemoryState>,
     scheduled_days: u32,
-    last_review: Option<DateTime<Utc>>,
+    last_review: Option<ZonedDateTime>,
 }
 
 impl Card {
     pub fn new() -> Self {
         Self {
-            due: Utc::now(),
+            due: ZonedDateTime::now(),
             last_review: None,
             memory_state: None,
             scheduled_days: 0,
@@ -52,13 +52,14 @@ fn schedule_new_card() -> Result<(), Box<dyn std::error::Error>> {
 
     // Assume the card was reviewed and the rating was `good`
     let next_state = next_states.good;
-    let interval = next_state.interval.round().max(1.0) as u32;
+    let interval = next_state.interval.round().max(1.0) as i64;
 
     // Update the card with the new memory state and interval
+    let now = ZonedDateTime::now();
     card.memory_state = Some(next_state.memory);
-    card.scheduled_days = interval;
-    card.last_review = Some(Utc::now());
-    card.due = card.last_review.unwrap() + Duration::days(interval as i64);
+    card.scheduled_days = interval as u32;
+    card.last_review = Some(now.clone());
+    card.due = now + interval.days();
 
     println!("Next review due: {}", card.due);
     println!("Memory state: {:?}", card.memory_state);
@@ -66,10 +67,11 @@ fn schedule_new_card() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn schedule_existing_card() -> Result<(), Box<dyn std::error::Error>> {
+    let now = ZonedDateTime::now();
     // Create an existing card with memory state and last review date
     let mut card = Card {
-        due: Utc::now(),                                   // Due today
-        last_review: Some(Utc::now() - Duration::days(7)), // Last reviewed 7 days ago
+        due: now.clone(),                          // Due today
+        last_review: Some(now.clone() - 7.days()), // Last reviewed 7 days ago
         memory_state: Some(MemoryState {
             stability: 7.0,
             stability_fast: 7.0,
@@ -85,7 +87,10 @@ fn schedule_existing_card() -> Result<(), Box<dyn std::error::Error>> {
     let fsrs = FSRS::default();
 
     // Calculate the elapsed time since the last review
-    let elapsed_days = (Utc::now() - card.last_review.unwrap()).num_days() as u32;
+    let elapsed_days = (now
+        .duration_since(card.last_review.as_ref().unwrap())
+        .as_secs()
+        / (24 * 60 * 60)) as u32;
 
     // Get next states for an existing card
     let next_states = fsrs.next_states(card.memory_state, desired_retention, elapsed_days)?;
@@ -110,13 +115,14 @@ fn schedule_existing_card() -> Result<(), Box<dyn std::error::Error>> {
 
     // Assume the card was reviewed and the rating was `again`
     let next_state = next_states.again;
-    let interval = next_state.interval.round().max(1.0) as u32;
+    let interval = next_state.interval.round().max(1.0) as i64;
 
     // Update the card with the new memory state and interval
+    let now = ZonedDateTime::now();
     card.memory_state = Some(next_state.memory);
-    card.scheduled_days = interval;
-    card.last_review = Some(Utc::now());
-    card.due = card.last_review.unwrap() + Duration::days(interval as i64);
+    card.scheduled_days = interval as u32;
+    card.last_review = Some(now.clone());
+    card.due = now + interval.days();
 
     println!("Next review due: {}", card.due);
     println!("Memory state: {:?}", card.memory_state);
