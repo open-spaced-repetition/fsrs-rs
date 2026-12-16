@@ -1,9 +1,9 @@
 use crate::convertor_tests::RevlogReviewKind::*;
 use crate::dataset::{FSRSItem, FSRSReview};
 use crate::simulation::{RevlogEntry, RevlogReviewKind};
-use chrono::prelude::*;
-use chrono_tz::Tz;
 use itertools::Itertools;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 use rusqlite::Connection;
 use rusqlite::{Result, Row};
 use serde::{Deserialize, Serialize};
@@ -71,13 +71,12 @@ fn remove_revlog_before_last_first_learn(entries: Vec<RevlogEntry>) -> Vec<Revlo
     }
 }
 
-fn convert_to_date(timestamp: i64, next_day_starts_at: i64, timezone: Tz) -> NaiveDate {
-    let timestamp_seconds = timestamp - next_day_starts_at * 3600 * 1000;
-    let datetime = Utc
-        .timestamp_millis_opt(timestamp_seconds)
+fn convert_to_date(timestamp: i64, next_day_starts_at: i64, timezone: &TimeZone) -> Date {
+    let timestamp_millis = timestamp - next_day_starts_at * 3600 * 1000;
+    jiff::Timestamp::from_millisecond(timestamp_millis)
         .unwrap()
-        .with_timezone(&timezone);
-    datetime.date_naive()
+        .to_zoned_datetime(timezone.clone())
+        .date()
 }
 
 /// Given a list of revlog entries for a single card with length n, we create
@@ -85,7 +84,7 @@ fn convert_to_date(timestamp: i64, next_day_starts_at: i64, timezone: Tz) -> Nai
 fn convert_to_fsrs_items(
     mut entries: Vec<RevlogEntry>,
     next_day_starts_at: i64,
-    timezone: Tz,
+    timezone: &TimeZone,
 ) -> Option<Vec<(i64, FSRSItem)>> {
     // entries = filter_out_cram(entries);
     // entries = filter_out_manual(entries);
@@ -94,7 +93,7 @@ fn convert_to_fsrs_items(
     for i in 1..entries.len() {
         let date_current = convert_to_date(entries[i].id, next_day_starts_at, timezone);
         let date_previous = convert_to_date(entries[i - 1].id, next_day_starts_at, timezone);
-        entries[i].last_interval = (date_current - date_previous).num_days() as i32;
+        entries[i].last_interval = (date_current - date_previous).get_days();
     }
 
     Some(
@@ -127,12 +126,13 @@ pub(crate) fn anki_to_fsrs(revlogs: Vec<RevlogEntry>) -> Vec<FSRSItem> {
 /// items) — the `card_ids` convention used by `ComputeParametersInput` and
 /// `evaluate_with_card_ids`.
 pub(crate) fn anki_to_fsrs_with_card_ids(revlogs: Vec<RevlogEntry>) -> (Vec<FSRSItem>, Vec<i64>) {
+    let timezone = TimeZone::get("Asia/Shanghai").unwrap();
     let mut revlogs = revlogs
         .into_iter()
         .chunk_by(|r| r.cid)
         .into_iter()
         .filter_map(|(cid, entries)| {
-            convert_to_fsrs_items(entries.collect(), 4, Tz::Asia__Shanghai)
+            convert_to_fsrs_items(entries.collect(), 4, &timezone)
                 .map(|items| items.into_iter().map(move |(id, item)| (id, cid, item)))
         })
         .flatten()
@@ -218,7 +218,7 @@ pub(crate) fn read_collection() -> Result<Vec<RevlogEntry>> {
         ""
     };
 
-    let current_timestamp = Utc::now().timestamp() * 1000;
+    let current_timestamp = jiff::Timestamp::now().as_millisecond();
     // This SQL query is retained for compatibility with the legacy optimizer fixture.
     let revlogs = db
         .prepare_cached(&format!(
@@ -269,9 +269,10 @@ fn test_conversion_works() {
     );
 
     // convert a subset and check it matches expectations
+    let timezone = TimeZone::get("Asia/Shanghai").unwrap();
     let fsrs_items = single_card_revlog
         .into_iter()
-        .filter_map(|entries| convert_to_fsrs_items(entries, 4, Tz::Asia__Shanghai))
+        .filter_map(|entries| convert_to_fsrs_items(entries, 4, &timezone))
         .flatten()
         .map(|(_, item)| item)
         .collect_vec();
@@ -372,6 +373,7 @@ fn revlog(review_kind: RevlogReviewKind, days_ago: i64) -> RevlogEntry {
 
 #[test]
 fn test_delta_t_is_correct() -> Result<()> {
+    let timezone = TimeZone::get("Asia/Shanghai").unwrap();
     assert_eq!(
         convert_to_fsrs_items(
             vec![
@@ -379,7 +381,7 @@ fn test_delta_t_is_correct() -> Result<()> {
                 revlog(RevlogReviewKind::Review, 0)
             ],
             NEXT_DAY_AT,
-            Tz::Asia__Shanghai
+            &timezone
         )
         .map(|items| items.into_iter().map(|(_, item)| item).collect_vec()),
         Some(vec![FSRSItem {
@@ -405,7 +407,7 @@ fn test_delta_t_is_correct() -> Result<()> {
                 revlog(RevlogReviewKind::Review, 5)
             ],
             NEXT_DAY_AT,
-            Tz::Asia__Shanghai
+            &timezone
         )
         .map(|items| items.into_iter().map(|(_, item)| item).collect_vec()),
         Some(vec![
