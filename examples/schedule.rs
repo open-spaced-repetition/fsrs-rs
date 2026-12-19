@@ -87,10 +87,7 @@ fn schedule_existing_card() -> Result<(), Box<dyn std::error::Error>> {
     let fsrs = FSRS::default();
 
     // Calculate the elapsed time since the last review
-    let elapsed_days = (now
-        .duration_since(card.last_review.as_ref().unwrap())
-        .as_secs()
-        / (24 * 60 * 60)) as u32;
+    let elapsed_days = (now.date() - card.last_review.as_ref().unwrap().date()).get_days() as u32;
 
     // Get next states for an existing card
     let next_states = fsrs.next_states(card.memory_state, desired_retention, elapsed_days)?;
