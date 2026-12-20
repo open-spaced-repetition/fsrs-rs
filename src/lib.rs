@@ -20,7 +20,7 @@
 //!
 //! # Examples
 //! ```
-//! use chrono::{Duration, Utc};
+//! use jiff::{ToSpan, ZonedDateTime};
 //! use fsrs::{FSRS, MemoryState};
 //!
 //! let fsrs = FSRS::default();
@@ -31,8 +31,8 @@
 //! let next_states = fsrs.next_states(previous_state, desired_retention, elapsed_days).unwrap();
 //! let review = next_states.good;
 //!
-//! let interval_days = review.interval.round().max(1.0) as u32;
-//! let due = Utc::now() + Duration::days(interval_days as i64);
+//! let interval_days = review.interval.round().max(1.0) as i64;
+//! let due = ZonedDateTime::now() + interval_days.days();
 //! ```
 //!
 //! There are more functions and structures.

@@ -20,10 +20,10 @@ Add FSRS to your project:
 cargo add fsrs
 ```
 
-The scheduling example below also uses `chrono` to track review times:
+The scheduling example below also uses `jiff` to track review times:
 
 ```toml
-chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+jiff = "1"
 ```
 
 Run `cargo run --example <name>` to see the complete samples ([`schedule`](examples/schedule.rs), [`migrate`](examples/migrate.rs), [`optimize`](examples/optimize.rs), [`cost_adr`](examples/cost_adr.rs)).
@@ -31,7 +31,7 @@ Run `cargo run --example <name>` to see the complete samples ([`schedule`](examp
 ### Schedule reviews
 
 ```rust
-use chrono::{Duration, Utc};
+use jiff::{ToSpan, ZonedDateTime};
 use fsrs::{FSRS, MemoryState};
 
 let fsrs = FSRS::default();
@@ -42,8 +42,8 @@ let elapsed_days = 0;
 let next_states = fsrs.next_states(previous_state, desired_retention, elapsed_days)?;
 let review = next_states.good;
 
-let interval_days = review.interval.round().max(1.0) as u32;
-let due = Utc::now() + Duration::days(interval_days as i64);
+let interval_days = review.interval.round().max(1.0) as i64;
+let due = ZonedDateTime::now() + interval_days.days();
 ```
 
 Replace `previous_state`/`elapsed_days` with a stored `MemoryState` and the number of days since the prior review when scheduling existing cards. Full example: [`examples/schedule.rs`](examples/schedule.rs).
@@ -51,12 +51,12 @@ Replace `previous_state`/`elapsed_days` with a stored `MemoryState` and the numb
 ### Optimize parameters from review logs
 
 ```rust
-use chrono::NaiveDate;
+use jiff::civil::{Date, date};
 use fsrs::{ComputeParametersInput, FSRSItem, FSRSReview, compute_parameters};
 
 let history = vec![
-    (NaiveDate::from_ymd_opt(2023, 1, 1).unwrap(), 3),
-    (NaiveDate::from_ymd_opt(2023, 1, 5).unwrap(), 4),
+    (date(2023, 1, 1), 3),
+    (date(2023, 1, 5), 4),
 ];
 
 let mut accumulated = Vec::new();
@@ -64,7 +64,7 @@ let mut items = Vec::new();
 let mut last = history[0].0;
 
 for (date, rating) in history {
-    let delta_t = (date - last).num_days() as f32;
+    let delta_t = (date - last).get_days() as f32;
     accumulated.push(FSRSReview { rating, delta_t });
     items.push(FSRSItem {
         reviews: accumulated.clone(),

@@ -25,9 +25,8 @@ snafu = "0.9.1"
 wide = "1.7"
 
 [dev-dependencies]
-chrono = { version = "0.4.44", default-features = false, features = ["std", "clock"] }
-chrono-tz = "0.10.4"
 csv = "1.4.0"
+jiff = "1.1.1"
 
 [target.'cfg(not(target_os = "wasi"))'.dev-dependencies]
 criterion = { version = "0.8.2" }
