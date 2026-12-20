@@ -3,9 +3,7 @@
 ## Model and inputs
 
 `FSRS` owns a clipped parameter vector and a model-version tag derived from the
-parameter count. It is a concrete Rust type: there is no tensor backend or
-device state. A 21-parameter vector selects FSRS-6 and a 34-parameter vector
-selects FSRS-7. Empty input keeps the established FSRS-6 default behavior.
+parameter count.
 
 Inference replays chronological `FSRSItem.reviews` directly into `MemoryState`.
 Public states contain `stability`, `difficulty`, and `stability_fast`; FSRS-6
