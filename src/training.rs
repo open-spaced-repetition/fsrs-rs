@@ -132,6 +132,8 @@ pub struct ProgressState {
     pub epoch_total: usize,
     pub items_processed: usize,
     pub items_total: usize,
+    /// Items of the last epoch that training stops short of (see `items_past_step_budget`).
+    pub items_skipped: usize,
 }
 
 #[derive(Debug, Default)]
@@ -185,6 +187,7 @@ impl ProgressCollector {
         epoch_total: usize,
         items_processed: usize,
         items_total: usize,
+        items_skipped: usize,
     ) -> bool {
         let mut info = self.state.lock().unwrap();
         let split = &mut info.splits[self.index];
@@ -192,6 +195,7 @@ impl ProgressCollector {
         split.epoch_total = epoch_total;
         split.items_processed = items_processed;
         split.items_total = items_total;
+        split.items_skipped = items_skipped;
         !info.want_abort
     }
 }
@@ -202,7 +206,7 @@ impl ProgressState {
     }
 
     pub const fn total(&self) -> usize {
-        self.epoch_total * self.items_total
+        self.epoch_total * self.items_total - self.items_skipped
     }
 }
 
@@ -730,6 +734,7 @@ fn reset_training_progress(
             items_total,
             epoch: 0,
             items_processed: 0,
+            items_skipped: 0,
         };
         progress.lock().unwrap().reset(vec![progress_state]);
     }
@@ -1415,17 +1420,37 @@ fn render_progress(
     epoch_total: usize,
     items_processed: usize,
     items_total: usize,
+    items_skipped: usize,
 ) -> bool {
     let keep_going = progress.as_mut().is_none_or(|progress| {
-        progress.render_train(epoch, epoch_total, items_processed, items_total)
+        progress.render_train(
+            epoch,
+            epoch_total,
+            items_processed,
+            items_total,
+            items_skipped,
+        )
     });
     #[cfg(all(target_os = "wasi", target_env = "p1"))]
     let keep_going = keep_going
         && observer(ItemProgress {
             current: epoch.saturating_sub(1) * items_total + items_processed,
-            total: epoch_total * items_total,
+            total: epoch_total * items_total - items_skipped,
         });
     keep_going
+}
+
+/// Items of the last epoch that a budget of `steps` batches never reaches. Replays the training
+/// loop's shuffles, so the progress total is exact from the first batch on.
+fn items_past_step_budget(batch_sizes: &[usize], steps: usize, epochs: usize, seed: u64) -> usize {
+    let mut rng = StdRng::seed_from_u64(seed);
+    let mut order = (0..batch_sizes.len()).collect::<Vec<_>>();
+    for _ in 0..epochs {
+        order.shuffle(&mut rng);
+    }
+    let last_epoch_steps = steps - (epochs - 1) * batch_sizes.len();
+    let skipped = &order[last_epoch_steps..];
+    skipped.iter().map(|&index| batch_sizes[index]).sum()
 }
 
 #[derive(Debug, Clone)]
@@ -1717,6 +1742,9 @@ fn run_epochs(
             None,
         ),
     };
+    let items_skipped = budget.map_or(0, |steps| {
+        items_past_step_budget(batch_sizes, steps, epochs, config.seed)
+    });
     let anchor = (version == ModelVersion::Fsrs7).then(|| {
         DecoupledAnchor::new(
             initial_parameters,
@@ -1773,6 +1801,7 @@ fn run_epochs(
                 epochs,
                 processed.min(total_size),
                 total_size,
+                items_skipped,
             ) {
                 return Err(FSRSError::Interrupted);
             }
@@ -2012,6 +2041,75 @@ mod tests {
                 ),
                 Err(FSRSError::Interrupted)
             );
+        }
+    }
+
+    #[test]
+    fn progress_completes_when_the_step_budget_cuts_an_epoch_short() {
+        // Uneven batches, and step 400 is the first of epoch 58.
+        let batch_sizes = [5, 3, 8, 2, 7, 4, 6];
+        assert_eq!(FSRS7_MAX_STEPS % batch_sizes.len(), 1);
+        let total_size = batch_sizes.iter().sum();
+        let mut config = new_internal_training_config(true, true, None);
+        config.num_epochs = 100;
+        let progress = CombinedProgressState::new_shared();
+        reset_training_progress(&Some(progress.clone()), config.num_epochs, total_size);
+        let read = || {
+            let state = progress.lock().unwrap();
+            (state.current(), state.total())
+        };
+        let mut updates = Vec::new();
+        run_epochs(
+            &batch_sizes,
+            &mut |_, parameters| {
+                updates.push(read());
+                vec![0.0; parameters.len()]
+            },
+            total_size,
+            &DEFAULT_PARAMETERS,
+            &config,
+            Some(ProgressCollector::new(progress.clone(), 0)),
+            #[cfg(all(target_os = "wasi", target_env = "p1"))]
+            &mut |_| true,
+        )
+        .unwrap();
+        updates.push(read());
+        // The first read is the state before any batch.
+        let updates = &updates[1..];
+        assert_eq!(updates.len(), FSRS7_MAX_STEPS);
+        let (last, total) = updates[updates.len() - 1];
+        assert!(total > 0);
+        assert_eq!(last, total);
+        assert!(updates.iter().all(|u| u.0 <= u.1 && u.1 == total));
+        assert!(updates.windows(2).all(|pair| pair[0].0 < pair[1].0));
+
+        // The public API, with a batch per card: 9 passes exceed the step budget, 2 do not.
+        let fixture = crate::test_helpers::varied_card_prefixes();
+        let (train_set, card_ids) = crate::test_helpers::items_of_card_prefixes(&fixture);
+        for (model_version, num_epochs, cut_short) in [
+            (ComputeParametersVersion::Fsrs7, 9, true),
+            (ComputeParametersVersion::Fsrs7, 2, false),
+            (ComputeParametersVersion::Fsrs6, 2, false),
+        ] {
+            let progress = CombinedProgressState::new_shared();
+            compute_parameters(ComputeParametersInput {
+                train_set: train_set.clone(),
+                card_ids: Some(card_ids.clone()),
+                progress: Some(progress.clone()),
+                model_version,
+                training_config: Some(TrainingConfig {
+                    num_epochs,
+                    batch_size: 1,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+            let state = progress.lock().unwrap();
+            let split = &state.splits[0];
+            assert_eq!(split.items_processed < split.items_total, cut_short);
+            assert!(state.total() > 0);
+            assert_eq!(state.current(), state.total());
         }
     }
 

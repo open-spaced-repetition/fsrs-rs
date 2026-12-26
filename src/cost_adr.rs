@@ -1607,6 +1607,7 @@ fn reset_cost_adr_training_progress(config: &CostAdrTrainingConfig) {
             items_total: config.population_size,
             epoch: 0,
             items_processed: 0,
+            items_skipped: 0,
         };
         progress.lock().unwrap().reset(vec![progress_state]);
     }
