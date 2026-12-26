@@ -41,10 +41,12 @@ Training is entirely host-side and has no tensor-framework dependency.
   freeze masks, Adam, and version-aware parameter clipping.
 
 The optimizer uses `beta_1=0.70`, `beta_2=0.98`, and `epsilon=1e-8`.
-`Some(TrainingConfig::default())` selects 5 epochs / 0.04 for FSRS-6 and
-9 epochs / 0.0118 for FSRS-7. Currently `training_config: None` retains the
-internal 9-epoch / 0.0118 defaults for both versions. The benchmark caps histories
-at 64 unless overridden.
+The default `TrainingConfig` selects 5 epochs / 0.04 for FSRS-6, and at most 9
+epochs (capped at 400 optimizer steps) / 0.024 for FSRS-7.
+
+WIP: `training_config: None` and `Some(TrainingConfig::default())` differ only
+in `max_seq_len`. `None` caps histories at 1024 reviews (64 in `benchmark`), the
+default config at 256.
 
 FSRS-6's SIMD gradients are checked against the scalar kernel; trained
 parameters are close to, but not bit-identical with, the scalar trainer's. See

@@ -249,22 +249,18 @@ fn apply_training_config(
     custom: Option<TrainingConfig>,
     model_version: ComputeParametersVersion,
 ) {
-    // FSRS-7's schedule lives in the FSRS7_* constants, so it is the same whether or not the caller
-    // passes a TrainingConfig. FSRS-6 keeps the values InternalTrainingConfig::new sets.
-    if model_version == ComputeParametersVersion::Fsrs7 {
-        config.num_epochs = FSRS7_NUM_EPOCHS;
-        config.learning_rate = FSRS7_LEARNING_RATE;
-        config.batch_size = FSRS7_BATCH_SIZE;
-    }
+    let (default_epochs, default_learning_rate, default_batch_size) = match model_version {
+        ComputeParametersVersion::Fsrs6 => {
+            (FSRS6_NUM_EPOCHS, FSRS6_LEARNING_RATE, FSRS6_BATCH_SIZE)
+        }
+        ComputeParametersVersion::Fsrs7 => {
+            (FSRS7_NUM_EPOCHS, FSRS7_LEARNING_RATE, FSRS7_BATCH_SIZE)
+        }
+    };
+    config.num_epochs = default_epochs;
+    config.learning_rate = default_learning_rate;
+    config.batch_size = default_batch_size;
     if let Some(custom) = custom {
-        let (default_epochs, default_learning_rate, default_batch_size) = match model_version {
-            ComputeParametersVersion::Fsrs6 => {
-                (FSRS6_NUM_EPOCHS, FSRS6_LEARNING_RATE, FSRS6_BATCH_SIZE)
-            }
-            ComputeParametersVersion::Fsrs7 => {
-                (FSRS7_NUM_EPOCHS, FSRS7_LEARNING_RATE, FSRS7_BATCH_SIZE)
-            }
-        };
         config.num_epochs = if custom.num_epochs == 0 {
             default_epochs
         } else {
@@ -2239,21 +2235,30 @@ mod tests {
     }
 
     #[test]
-    fn no_training_config_applies_only_the_fsrs7_schedule() {
-        // FSRS-6 keeps whatever InternalTrainingConfig::new set; FSRS-7 overwrites all three.
-        let mut config = InternalTrainingConfig::new(ModelConfig::default());
-        apply_training_config(&mut config, None, ComputeParametersVersion::Fsrs6);
-        assert_eq!(
-            (config.num_epochs, config.learning_rate, config.batch_size),
-            (9, 0.0118, 512)
-        );
-
-        let mut config = InternalTrainingConfig::new(ModelConfig::default());
-        apply_training_config(&mut config, None, ComputeParametersVersion::Fsrs7);
-        assert_eq!(
-            (config.num_epochs, config.learning_rate, config.batch_size),
-            (9, 0.024, 192)
-        );
+    fn no_training_config_uses_the_model_version_defaults() {
+        // Passing no TrainingConfig trains with the same schedule as TrainingConfig::default().
+        for version in [
+            ComputeParametersVersion::Fsrs6,
+            ComputeParametersVersion::Fsrs7,
+        ] {
+            let mut without = InternalTrainingConfig::new(ModelConfig::default());
+            apply_training_config(&mut without, None, version);
+            let mut with_default = InternalTrainingConfig::new(ModelConfig::default());
+            apply_training_config(&mut with_default, Some(TrainingConfig::default()), version);
+            assert_eq!(
+                (
+                    without.num_epochs,
+                    without.learning_rate,
+                    without.batch_size
+                ),
+                (
+                    with_default.num_epochs,
+                    with_default.learning_rate,
+                    with_default.batch_size
+                ),
+                "{version:?}"
+            );
+        }
     }
 
     #[test]
