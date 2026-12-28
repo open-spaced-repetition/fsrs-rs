@@ -14,8 +14,9 @@
 
 use super::{
     CosineAnnealingLR, DecoupledAnchor, FSRS7_MAX_STEPS, FSRS7_WEIGHT_DECAY, HostAdam,
-    InternalTrainingConfig, ModelVersion, ProgressCollector, Result, l2_penalty_fn,
-    l2_penalty_weight, render_progress, schedule_penalty_fn, training_v7, zero_frozen_host_grad,
+    InternalTrainingConfig, ModelVersion, ProgressCollector, Result, items_past_step_budget,
+    l2_penalty_fn, l2_penalty_weight, render_progress, schedule_penalty_fn, training_v7,
+    zero_frozen_host_grad,
 };
 use crate::FSRSError;
 use crate::analytic_v7::wide_window::{self, Caches, WConsts};
@@ -414,6 +415,11 @@ pub(super) fn train_fsrs7_windowed<I: FreeableItems>(
     // It is also the cosine horizon, so every user anneals over the same number of steps.
     let iterations = FSRS7_MAX_STEPS.min(batch_count * config.num_epochs);
     let epochs = iterations.div_ceil(batch_count.max(1)).max(1);
+    let predictions = |&ci: &usize| plan.cards[ci].n_preds as usize;
+    let batch_sizes: Vec<usize> = (plan.bounds.iter())
+        .map(|&(first, end)| plan.order[first..end].iter().map(predictions).sum())
+        .collect();
+    let items_skipped = items_past_step_budget(&batch_sizes, iterations, epochs, config.seed);
     let max_bsz = (0..batch_count).map(|b| plan.bsz(b)).max().unwrap_or(0);
     let host: Vec<OnceLock<Batch>> = (0..batch_count).map(|_| OnceLock::new()).collect();
     let mut parameters = initial_parameters.to_vec();
@@ -559,6 +565,7 @@ pub(super) fn train_fsrs7_windowed<I: FreeableItems>(
                     epochs,
                     processed.min(total_size),
                     total_size,
+                    items_skipped,
                 ) {
                     interrupted = true;
                     break 'epochs;
