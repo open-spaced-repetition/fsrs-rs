@@ -1499,6 +1499,9 @@ pub fn expected_workload_with_existing_cards(
     existing_cards: &[Card],
 ) -> Result<f32> {
     let w = check_and_fill_parameters(parameters)?;
+    if config.deck_size == 0 || existing_cards.len() > config.deck_size {
+        return Err(FSRSError::InvalidDeckSize);
+    }
     let mut estimator = WorkloadEstimator::new(config);
     estimator.precompute_cost_matrix(desired_retention, &w);
     let mut cards = existing_cards.to_vec();
@@ -3958,6 +3961,115 @@ mod tests {
             );
             assert!(relative_error < 0.1);
         }
+    }
+
+    #[test]
+    fn test_expected_workload_with_existing_cards_rejects_invalid_deck_size() -> Result<()> {
+        let cards = vec![
+            Card {
+                difficulty: 5.0,
+                stability: 5.0,
+                last_date: -5.0,
+                due: 0.0,
+                interval: 5.0,
+                ..Default::default()
+            },
+            Card {
+                difficulty: 5.0,
+                stability: 2.0,
+                last_date: -2.0,
+                due: 0.0,
+                interval: 2.0,
+                ..Default::default()
+            },
+        ];
+
+        for learn_limit in [50, 0] {
+            let config = SimulatorConfig {
+                deck_size: 1,
+                learn_limit,
+                ..Default::default()
+            };
+            let result =
+                expected_workload_with_existing_cards(&DEFAULT_PARAMETERS, 0.9, &config, &cards);
+            assert_eq!(result.unwrap_err(), FSRSError::InvalidDeckSize);
+        }
+
+        let zero_deck_config = SimulatorConfig {
+            deck_size: 0,
+            ..Default::default()
+        };
+        let zero_result =
+            expected_workload_with_existing_cards(&DEFAULT_PARAMETERS, 0.9, &zero_deck_config, &[]);
+        assert_eq!(zero_result.unwrap_err(), FSRSError::InvalidDeckSize);
+
+        Ok(())
+    }
+
+    #[test]
+    fn test_expected_workload_with_existing_cards_matches_single_and_exact_deck_size() -> Result<()>
+    {
+        let single_new_config = SimulatorConfig {
+            learn_span: 30,
+            deck_size: 1,
+            learn_limit: 1,
+            ..Default::default()
+        };
+        let single_expected = expected_workload(&DEFAULT_PARAMETERS, 0.9, &single_new_config)?;
+        let from_existing = expected_workload_with_existing_cards(
+            &DEFAULT_PARAMETERS,
+            0.9,
+            &single_new_config,
+            &[],
+        )?;
+        [from_existing].assert_approx_eq([single_expected]);
+
+        let cards = vec![
+            Card {
+                difficulty: 5.0,
+                stability: 5.0,
+                last_date: -5.0,
+                due: 0.0,
+                interval: 5.0,
+                ..Default::default()
+            },
+            Card {
+                difficulty: 4.0,
+                stability: 10.0,
+                last_date: -2.0,
+                due: 8.0,
+                interval: 10.0,
+                ..Default::default()
+            },
+        ];
+        let exact_config = SimulatorConfig {
+            learn_span: 30,
+            deck_size: cards.len(),
+            learn_limit: 50,
+            ..Default::default()
+        };
+        let total =
+            expected_workload_with_existing_cards(&DEFAULT_PARAMETERS, 0.9, &exact_config, &cards)?;
+        let single_card_config = SimulatorConfig {
+            learn_span: 30,
+            deck_size: 1,
+            learn_limit: 0,
+            ..Default::default()
+        };
+        let first = expected_workload_with_existing_cards(
+            &DEFAULT_PARAMETERS,
+            0.9,
+            &single_card_config,
+            &cards[..1],
+        )?;
+        let second = expected_workload_with_existing_cards(
+            &DEFAULT_PARAMETERS,
+            0.9,
+            &single_card_config,
+            &cards[1..],
+        )?;
+        [total].assert_approx_eq([first + second]);
+        Ok(())
     }
 
     #[test]
