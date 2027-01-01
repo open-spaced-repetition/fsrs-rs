@@ -303,7 +303,7 @@ impl InternalTrainingConfig {
             batch_size: 512,
             seed: 2023,
             learning_rate: 0.0118,
-            max_seq_len: 1024,
+            max_seq_len: 256,
             gamma: 1.0,
         }
     }
@@ -2249,12 +2249,14 @@ mod tests {
                 (
                     without.num_epochs,
                     without.learning_rate,
-                    without.batch_size
+                    without.batch_size,
+                    without.max_seq_len
                 ),
                 (
                     with_default.num_epochs,
                     with_default.learning_rate,
-                    with_default.batch_size
+                    with_default.batch_size,
+                    with_default.max_seq_len
                 ),
                 "{version:?}"
             );

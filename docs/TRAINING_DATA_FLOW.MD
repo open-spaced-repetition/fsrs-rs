@@ -44,9 +44,10 @@ The optimizer uses `beta_1=0.70`, `beta_2=0.98`, and `epsilon=1e-8`.
 The default `TrainingConfig` selects 5 epochs / 0.04 for FSRS-6, and at most 9
 epochs (capped at 400 optimizer steps) / 0.024 for FSRS-7.
 
-WIP: `training_config: None` and `Some(TrainingConfig::default())` differ only
-in `max_seq_len`. `None` caps histories at 1024 reviews (64 in `benchmark`), the
-default config at 256.
+`training_config: None` trains the same way as `Some(TrainingConfig::default())`,
+which caps histories at 256 reviews.
+
+WIP: `benchmark` is the exception. With `None` it caps histories at 64.
 
 FSRS-6's SIMD gradients are checked against the scalar kernel; trained
 parameters are close to, but not bit-identical with, the scalar trainer's. See
